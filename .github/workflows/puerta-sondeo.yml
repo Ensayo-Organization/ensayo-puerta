@@ -1,0 +1,68 @@
+name: puerta-sondeo
+# T0.2, mecanismo C con alojamiento H1 (protocolo v0.3, §0 regla 1 y §5).
+# Etapa 1 (D-1 = A). Solo lanzamiento manual hasta después de PV-00g (C-7).
+# El token se obtiene con un JWT firmado con openssl (D-2 = A).
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: puerta
+  cancel-in-progress: false
+
+jobs:
+  evaluar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      APP_ID: "6141982"
+      ORG: Ensayo-Organization
+      REPO_OBJETIVO: ensayo-objetivo
+    steps:
+      - name: Obtener el código de la puerta en el SHA de este workflow
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q puerta-src
+          git -C puerta-src fetch -q --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" "${GITHUB_SHA}"
+          git -C puerta-src checkout -q FETCH_HEAD
+          test "$(git -C puerta-src rev-parse HEAD)" = "${GITHUB_SHA}"
+          echo "Código de la puerta: ${GITHUB_REPOSITORY}@${GITHUB_SHA}"
+
+      - name: Evaluar los PR abiertos de ensayo-objetivo
+        shell: bash
+        env:
+          PUERTA_CLAVE: ${{ secrets.PUERTA_CLAVE }}
+        run: |
+          set -euo pipefail
+          test -n "${PUERTA_CLAVE:-}" || { echo "Falta el secreto PUERTA_CLAVE"; exit 1; }
+          API=https://api.github.com
+          CAB=(-H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
+          b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+
+          # 1. JWT de la app (RS256, 10 min como máximo). La clave pasa por una tubería, no toca el disco.
+          ahora=$(date +%s)
+          cabecera=$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | b64url)
+          carga=$(printf '{"iat":%d,"exp":%d,"iss":%d}' "$((ahora - 60))" "$((ahora + 540))" "$APP_ID" | b64url)
+          firma=$(printf '%s.%s' "$cabecera" "$carga" \
+            | openssl dgst -sha256 -binary -sign <(printf '%s\n' "$PUERTA_CLAVE") | b64url)
+          unset PUERTA_CLAVE
+          jwt="$cabecera.$carga.$firma"
+          echo "::add-mask::$jwt"
+
+          # 2. Token de instalación limitado a ensayo-objetivo y a los permisos de la etapa 1.
+          instalacion=$(curl -fsS "${CAB[@]}" -H "Authorization: Bearer $jwt" \
+            "$API/repos/$ORG/$REPO_OBJETIVO/installation" | jq -er '.id')
+          token=$(curl -fsS "${CAB[@]}" -H "Authorization: Bearer $jwt" -X POST \
+            "$API/app/installations/$instalacion/access_tokens" \
+            -d "$(jq -cn --arg r "$REPO_OBJETIVO" '{repositories: [$r], permissions: {checks: "write", contents: "read", pull_requests: "read"}}')" \
+            | jq -er '.token')
+          echo "::add-mask::$token"
+          unset jwt
+          revocar() { curl -fsS "${CAB[@]}" -H "Authorization: Bearer $token" -X DELETE "$API/installation/token" > /dev/null || true; }
+          trap revocar EXIT
+
+          # 3. Evaluación. La puerta recibe solo el token de instalación, nunca la clave.
+          PUERTA_TOKEN="$token" python3 puerta-src/puerta/puerta.py
