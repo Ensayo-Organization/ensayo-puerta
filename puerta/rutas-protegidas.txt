@@ -1,0 +1,16 @@
+# Rutas protegidas de la puerta de juguete de T0.2 (etapa 1; D-1 = A).
+# Lista provisional: la lista inicial es el entregable de PV-110, que añade
+# las rutas referenciadas con `uses: ./...` y los adaptadores de ADR-013 M2.
+# Sintaxis: `*` no cruza `/`; `**/` es cualquier profundidad, también ninguna;
+# `**` al final es todo lo que hay debajo.
+
+# (a) Definiciones de CI
+.github/workflows/**
+.github/actions/**
+
+# (d) Gobierno
+CODEOWNERS
+.github/CODEOWNERS
+docs/CODEOWNERS
+**/AGENTS.md
+**/SKILL.md
